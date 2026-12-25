@@ -135,7 +135,7 @@ The buffer interval is excluded from fitting and evaluation.
 
 - Additional fine-tuning on Flight01 backgrounds increased false positives on validation. I kept the Anti-UAV300-trained detector.
 - The localization pipeline rejects pairs with missing detections, unavailable time-aligned observations, or failed geometry checks.
-- Valid-estimate coverage decreased from 80.5% on validation to 50.0% in the later test interval. The localization script already records diagnostic counts and rejection-status breakdowns for each data split in `run_summary.json`. The next step is to analyze the original Flight01 results to identify which failure modes contributed most to the decrease in coverage.
+- Valid-estimate coverage decreased from 80.5% on validation to 50.0% in the later test interval. The localization script already records diagnostic counts and rejection-status breakdowns for each data split in `run_summary.json`. The follow-up experiments below look at where the later interval fails. On the 5 Hz grid, 60 of 210 test instants still have no stereo point after recovery: in 28 the drone is outside one camera's field of view, and 31 of the other 32 fall in one stretch where it flies in front of tree crowns.
 
 ## Follow-up experiments
 
@@ -147,11 +147,11 @@ Most of the difference from DJI telemetry in the later test interval is a consta
 
 - The cameras did not move. Static background stays within 2 px over the whole recording in both videos (`check_camera_stability.py`).
 - The offset is small during calibration and grows afterwards, and it scales with distance from the cameras, which a fixed barometer offset would not do.
-- With rigid cameras, this means the telemetry of the later interval disagrees with the telemetry used for calibration by about 0.8 m vertically and 0.7 m horizontally. That is within DJI's stated hover accuracy.
+- With rigid cameras, this means the telemetry of the later interval disagrees with the telemetry used for calibration by about 0.8 m vertically and 0.7 m horizontally. DJI states a hovering accuracy of ±0.5 m vertically and ±1.5 m horizontally with satellite positioning: the horizontal change is well inside that range, and the vertical change is at the upper end of what it allows between two parts of a flight.
 
 `diagnose_errors.py` computes the offset split, the dependence on distance, and the box-size check below.
 
-So the difference from telemetry mixes localization error with reference error, and I do not claim absolute accuracy better than about 1 m on this flight. Two checks that need no position reference support the stereo geometry: the stereo reprojection error stays at 0.5 to 2.4 px, and the width of the detection box times the stereo range is constant with range (0.33 m, spread 10 to 13%), close to the size of the airframe.
+So the difference from telemetry mixes localization error with reference error, and I do not claim absolute accuracy better than about 1 m on this flight. Two checks that need no position reference support the stereo geometry: the median stereo reprojection error stays between 0.5 and 2.4 px across the image, and the width of the detection box times the stereo range is constant with range (0.33 m, spread 10 to 13%), close to the size of the airframe.
 
 ### Tracking filter and single-view fallback
 
