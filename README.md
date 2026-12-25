@@ -139,7 +139,7 @@ The buffer interval is excluded from fitting and evaluation.
 
 ## Follow-up experiments
 
-After the experiments above I reviewed the method and extended it. These runs used a later version of the pipeline that evaluates at 5 Hz and recovers failed instants with candidates from background subtraction (`stereo_recovery.py`). It starts from saved per-frame detections and short image tracks; the step that produces those two tables is still in a notebook and not in this repository. The numbers below come from the notebook runs, and the scripts here are ports of that code.
+After the experiments above I reviewed the method and extended it. These runs used a later version of the pipeline that evaluates at 5 Hz and recovers failed instants with candidates from background subtraction (`stereo_recovery.py`). It starts from saved per-frame detections and short image tracks; the step that produces those two tables is still in a notebook and not in this repository. The numbers below come from the notebook runs. The scripts here are ports of that code, and I checked that they reproduce the same numbers on the Flight01 recordings.
 
 ### How far the telemetry can be trusted
 
