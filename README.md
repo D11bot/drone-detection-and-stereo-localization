@@ -139,7 +139,14 @@ The buffer interval is excluded from fitting and evaluation.
 
 ## Follow-up experiments
 
-After the experiments above I reviewed the method and extended it. These runs used a later version of the pipeline that evaluates at 5 Hz and recovers failed instants with candidates from background subtraction (`stereo_recovery.py`). It starts from saved per-frame detections and short image tracks; the step that produces those two tables is still in a notebook and not in this repository. The numbers below come from the notebook runs. The scripts here are ports of that code, and I checked that they reproduce the same numbers on the Flight01 recordings.
+After the experiments above I reviewed the method and extended it. These runs used a later version of the pipeline that evaluates at 5 Hz. It has four steps, each a script in this repository:
+
+1. `detect_and_track.py` runs the detector on every sixth frame of both videos (whole frame plus overlapping tiles). In the frames between, it follows each detection with a template tracker (normalised cross-correlation) for at most 0.4 s.
+2. `stereo_recovery.py` pairs and triangulates these observations on the 5 Hz grid, then recovers failed instants with candidates from background subtraction.
+3. `stereo_tracking.py` fills the remaining gaps with a tracking filter and a single-view fallback.
+4. `diagnose_errors.py` analyses the difference from telemetry.
+
+The numbers below come from the notebook runs. The scripts here are ports of that code, and I checked that they reproduce the same numbers on the Flight01 recordings. The two tables written by the first step are byte-identical to the notebook's.
 
 ### How far the telemetry can be trusted
 
@@ -208,6 +215,7 @@ drone-detection-and-stereo-localization/
 ├── train_anti_uav.py
 ├── flight01_detection.py
 ├── flight01_gps_localization.py
+├── detect_and_track.py
 ├── stereo_recovery.py
 ├── stereo_tracking.py
 ├── diagnose_errors.py
@@ -221,6 +229,7 @@ drone-detection-and-stereo-localization/
 └── tests/
     ├── synthetic_rig.py
     ├── test_core.py
+    ├── test_detect_and_track.py
     ├── test_recovery.py
     ├── test_tracking.py
     ├── test_diagnostics.py
@@ -279,6 +288,16 @@ python flight01_detection.py --config examples/detection_config.example.json
 
 The detector exports per-camera predictions, frame summaries, timing statistics, and candidate stereo pairs. I calculated TP, FP, and FN using manual annotations.
 
+### Detect and track in the two videos
+
+`detect_and_track.py` writes the two tables that the 5 Hz evaluation starts from. `yolo_anchors.csv` has one row per camera and evaluated frame. The box is kept only when the detector returned exactly one, so ambiguous frames are not used. `tracks.csv` has one row per camera and frame with the tracked position, where it came from (`yolo`, `track`, or `missing`), and the frame of the detection it started from. A track never crosses the boundary between validation and test. This step uses no camera geometry and no telemetry.
+
+```bash
+python detect_and_track.py --camera-parameters data/flight01/camera_parameters.json --left-video data/flight01/left.mov --right-video data/flight01/right.mov --weights anti_uav_work/exported_model/anti_uav_best.pt --output-dir data/flight01
+```
+
+From the camera file it reads only `export_frame_offset` and `image_size`. With two GPUs the two cameras run in parallel; on Flight01 this took about three minutes on two T4 GPUs.
+
 ### Run the 5 Hz evaluation with recovery
 
 `stereo_recovery.py` pairs saved detections on a 5 Hz grid, triangulates them, and then decodes the frames of the failed instants to look for candidates (motion regions from background subtraction, and a low-threshold detector pass on the frame and on motion crops). A recovered point must pass the epipolar and reprojection checks and lie close to neighbouring accepted points. Telemetry is used for scoring only.
@@ -290,8 +309,8 @@ python stereo_recovery.py --camera-parameters data/flight01/camera_parameters.js
 Inputs that I keep outside the repository (`data/` is ignored by Git):
 
 - `camera_parameters.json`: both camera models in the layout that `flight01_gps_localization.py` writes, plus `export_frame_offset`, the number of frames cut from the start of each original video. `examples/camera_parameters.example.json` shows the layout with fictional values.
-- `yolo_anchors.csv`: one row per camera and evaluated frame with `camera`, `tick` (export frame number), `x`, `y` (box centre, empty when nothing was detected), `count` (number of detections), and optionally `w` (box width).
-- `tracks.csv`: short image tracks at every frame with `camera`, `tick`, `x`, `y`.
+- `yolo_anchors.csv`, from `detect_and_track.py`: one row per camera and evaluated frame with `camera`, `tick` (export frame number), `x`, `y`, `w`, `h`, `conf` (the box, empty unless exactly one was detected), and `count` (number of detections).
+- `tracks.csv`, from `detect_and_track.py`: one row per camera and frame with `camera`, `tick`, `x`, `y`, `origin`, and `anchor`.
 
 It writes `positions_5hz.csv`, `candidates.csv` (single-camera candidates of the failed instants), `box_sizes.csv` (detector boxes on a sample of accepted frames), and `summary.json`. With `--skip-recovery` it stops after pairing the saved detections and needs neither videos nor weights. The frames of the failed instants are held in memory, about 6 MB each.
 
@@ -350,7 +369,7 @@ python -m unittest discover -s tests -v
 - Calibration assumes static cameras, an image-centered principal point, and zero lens distortion. The static-camera assumption held for Flight01 (background shift within 2 px).
 - Time alignment estimates a constant offset for each camera. Clock drift remains unmodeled.
 - Triangulation requires suitable observations in both views. Missing or ambiguous detections lower 3D coverage.
-- The 5 Hz evaluation starts from saved detections and image tracks. The step that produces them is not in this repository yet, so the 5 Hz figures cannot be reproduced from the repository alone.
+- Reproducing the 5 Hz figures needs the original recordings, telemetry, detector weights, and camera parameters, which are kept outside the repository.
 - DJI telemetry provides the positioning reference for both calibration and evaluation. It disagrees with itself by about 0.8 m over this flight, so absolute accuracy is known only to about 1 m.
 - Calibration uses the first 120 s. The ETH experiment suggests that a longer calibration window reduces the effect of a drifting reference.
 - Points from the single-view fallback are less accurate than stereo points, and their stated uncertainty is optimistic in the tail.
