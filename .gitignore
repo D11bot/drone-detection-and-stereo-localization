@@ -25,6 +25,14 @@ frames.csv
 predictions_*.csv
 gps_localization.csv
 camera_parameters.json
+camera_parameters_separation_*.json
+reviewed_pairs.csv
+yolo_anchors.csv
+tracks.csv
+positions_5hz.csv
+candidates.csv
+box_sizes.csv
+error_points.csv
 time_alignment.json
 run_summary.json
 

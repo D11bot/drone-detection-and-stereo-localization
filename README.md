@@ -16,6 +16,14 @@ I built a Python workflow to detect a small drone in stereo camera images and es
   stereo pairs produced valid 3D estimates (50.0% coverage),
   with a median difference of 1.18 m from DJI telemetry.
 
+- **Follow-up, tracking with a single-view fallback:** on a later
+  5 Hz evaluation of the same-flight test, coverage rose from 71.4%
+  (stereo only) to 80.0% in real time and 96.7% offline.
+
+- **Follow-up, independent check with RTK ground truth:** the same
+  two-camera recipe reached a median 3D error of 0.08 to 0.16 m at
+  48 to 69 m range on the public ETH drone-tracking data.
+
 ## Overview
 
 This repository contains the code I wrote for a team project during my MSc studies in Image Analysis and Machine Learning at Uppsala University.
@@ -129,6 +137,67 @@ The buffer interval is excluded from fitting and evaluation.
 - The localization pipeline rejects pairs with missing detections, unavailable time-aligned observations, or failed geometry checks.
 - Valid-estimate coverage decreased from 80.5% on validation to 50.0% in the later test interval. The localization script already records diagnostic counts and rejection-status breakdowns for each data split in `run_summary.json`. The next step is to analyze the original Flight01 results to identify which failure modes contributed most to the decrease in coverage.
 
+## Follow-up experiments
+
+After the experiments above I reviewed the method and extended it. These runs used a later version of the pipeline that evaluates at 5 Hz and recovers failed instants with candidates from background subtraction (`stereo_recovery.py`). It starts from saved per-frame detections and short image tracks; the step that produces those two tables is still in a notebook and not in this repository. The numbers below come from the notebook runs, and the scripts here are ports of that code.
+
+### How far the telemetry can be trusted
+
+Most of the difference from DJI telemetry in the later test interval is a constant offset: 93% of the squared error, with about 0.3 m of scatter left once it is removed. I checked where it comes from:
+
+- The cameras did not move. Static background stays within 2 px over the whole recording in both videos (`check_camera_stability.py`).
+- The offset is small during calibration and grows afterwards, and it scales with distance from the cameras, which a fixed barometer offset would not do.
+- With rigid cameras, this means the telemetry of the later interval disagrees with the telemetry used for calibration by about 0.8 m vertically and 0.7 m horizontally. That is within DJI's stated hover accuracy.
+
+`diagnose_errors.py` computes the offset split, the dependence on distance, and the box-size check below.
+
+So the difference from telemetry mixes localization error with reference error, and I do not claim absolute accuracy better than about 1 m on this flight. Two checks that need no position reference support the stereo geometry: the stereo reprojection error stays at 0.5 to 2.4 px, and the width of the detection box times the stereo range is constant with range (0.33 m, spread 10 to 13%), close to the size of the airframe.
+
+### Tracking filter and single-view fallback
+
+`stereo_tracking.py` runs a constant-velocity Kalman filter over the accepted stereo points. At an instant where stereo failed, it picks the left/right candidate pair that agrees with its prediction, or updates from one camera alone: the pixel gives the direction, and the width of a detector box gives a rough range. A backward smoothing pass gives the offline result. Telemetry is not used inside the loop, and the filter is tuned on the validation interval only.
+
+Coverage of the same-flight test (210 instants at 5 Hz), counting only points whose stated uncertainty is within 1 m:
+
+| Output | Covered instants | Coverage |
+| --- | ---: | ---: |
+| Stereo only | 150 | 71.4% |
+| Real time (past frames only) | 168 | 80.0% |
+| Offline (with backward smoothing) | 203 | 96.7% |
+
+The added points differ from telemetry by a median of 1.16 m, against 1.13 m for the stereo points. To measure the fallback without telemetry, I hid one camera where stereo worked and compared the fallback with the stereo answer:
+
+| Gap without the second camera | Offline error, median / P90 | Real-time error, median / P90 |
+| --- | ---: | ---: |
+| 1 s | 0.05 / 0.13 to 0.19 m | 0.20 to 0.29 / 0.83 to 0.99 m |
+| 3 s | 0.24 to 0.39 / 0.86 to 1.04 m | 0.56 to 0.88 / 3.5 to 4.2 m |
+| 6 s, direction only | 1.6 to 1.9 / 5.5 to 6.4 m | 4.5 to 4.8 / 16 to 17 m |
+| 6 s, with range from box width | 0.81 / 2.29 m | 1.57 / 3.77 m |
+
+Fallback points are less accurate than stereo points and degrade as the gap grows, so I report the three coverage figures separately. The stated uncertainty is also optimistic in the tail: the ratio of error to stated uncertainty has a median of 0.87 and a P90 of 2.8.
+
+### Method check on data with RTK ground truth
+
+`validate_on_eth_dataset.py` repeats the recipe on dataset 3 of the ETH drone-tracking datasets, which has an RTK trajectory, 2D labels, and surveyed camera positions. Each camera is calibrated against the trajectory on the first 120 s (pose, focal length, clock); the rest of the flight is triangulated with two cameras and compared with RTK.
+
+| Camera pair | Baseline, estimated / surveyed | Median range | 3D error, median / P90 |
+| --- | ---: | ---: | ---: |
+| cam2 + cam4 | 105.63 / 105.69 m | 48.0 m | 0.08 / 0.15 m |
+| cam4 + cam5 | 55.18 / 55.03 m | 69.0 m | 0.16 / 0.41 m |
+| cam2 + cam5 | 89.36 / 89.39 m | 59.6 m | 0.10 / 0.28 m |
+
+The same script then corrupts the reference inside the calibration window only and scores against the clean trajectory (two pairs, six random draws each):
+
+| Error added to the reference | Median 3D error | Points passing the geometry checks |
+| --- | ---: | ---: |
+| None | 0.09, 0.23 m | 396, 416 |
+| White noise, 0.2 m | 0.21, 0.39 m | 388, 417 |
+| Slow drift, 0.5 m horizontal and 0.3 m vertical | 0.60, 1.61 m | 134, 191 |
+| Slow drift, 1.0 m and 0.5 m | 3.49, 3.14 m | 52, 215 |
+| Slow drift, 0.5 m and 0.3 m, with a 300 s calibration window | 0.32, 0.45 m | 392, 409 |
+
+With an accurate reference the recipe is accurate to one or two decimetres, and the simple camera model (one focal length, no distortion) is not the bottleneck. A slowly drifting reference of the size expected from consumer drone telemetry is enough to push the error to about 1 m and to lower coverage, and a longer calibration window largely averages it out. The ETH baselines (55 to 106 m) are much longer than mine, so the absolute numbers do not transfer directly.
+
 ## Repository structure
 
 ```text
@@ -139,11 +208,23 @@ drone-detection-and-stereo-localization/
 ├── train_anti_uav.py
 ├── flight01_detection.py
 ├── flight01_gps_localization.py
+├── stereo_recovery.py
+├── stereo_tracking.py
+├── diagnose_errors.py
+├── check_camera_stability.py
+├── validate_on_eth_dataset.py
 ├── examples/
 │   ├── generate_synthetic_flight01.py
-│   └── detection_config.example.json
+│   ├── detection_config.example.json
+│   ├── camera_parameters.example.json
+│   └── reviewed_pairs.example.csv
 └── tests/
-    └── test_core.py
+    ├── synthetic_rig.py
+    ├── test_core.py
+    ├── test_recovery.py
+    ├── test_tracking.py
+    ├── test_diagnostics.py
+    └── test_stability.py
 ```
 
 ## Getting started
@@ -198,6 +279,66 @@ python flight01_detection.py --config examples/detection_config.example.json
 
 The detector exports per-camera predictions, frame summaries, timing statistics, and candidate stereo pairs. I calculated TP, FP, and FN using manual annotations.
 
+### Run the 5 Hz evaluation with recovery
+
+`stereo_recovery.py` pairs saved detections on a 5 Hz grid, triangulates them, and then decodes the frames of the failed instants to look for candidates (motion regions from background subtraction, and a low-threshold detector pass on the frame and on motion crops). A recovered point must pass the epipolar and reprojection checks and lie close to neighbouring accepted points. Telemetry is used for scoring only.
+
+```bash
+python stereo_recovery.py --camera-parameters data/flight01/camera_parameters.json --srt-path data/flight01/flight.srt --anchors-csv data/flight01/yolo_anchors.csv --tracks-csv data/flight01/tracks.csv --left-video data/flight01/left.mov --right-video data/flight01/right.mov --weights anti_uav_work/exported_model/anti_uav_best.pt --output-dir outputs/recovery
+```
+
+Inputs that I keep outside the repository (`data/` is ignored by Git):
+
+- `camera_parameters.json`: both camera models in the layout that `flight01_gps_localization.py` writes, plus `export_frame_offset`, the number of frames cut from the start of each original video. `examples/camera_parameters.example.json` shows the layout with fictional values.
+- `yolo_anchors.csv`: one row per camera and evaluated frame with `camera`, `tick` (export frame number), `x`, `y` (box centre, empty when nothing was detected), `count` (number of detections), and optionally `w` (box width).
+- `tracks.csv`: short image tracks at every frame with `camera`, `tick`, `x`, `y`.
+
+It writes `positions_5hz.csv`, `candidates.csv` (single-camera candidates of the failed instants), `box_sizes.csv` (detector boxes on a sample of accepted frames), and `summary.json`. With `--skip-recovery` it stops after pairing the saved detections and needs neither videos nor weights. The frames of the failed instants are held in memory, about 6 MB each.
+
+### Run the tracking filter on a localization result
+
+`stereo_tracking.py` reads the positions and `camera_parameters.json` of a localization run. It tunes the filter on the validation interval, fills the failed instants, and runs the camera-dropout test. Single-camera candidates for the failed instants are optional (`--candidates-csv` with `frame_index`, `camera_id`, `x_px`, `y_px`, and optionally `width_px` and `kind`).
+
+On the 1 Hz result:
+
+```bash
+python stereo_tracking.py --localization-csv outputs/<run>/gps_localization.csv --camera-parameters outputs/<run>/camera_parameters.json --output-dir outputs/tracking
+```
+
+On the 5 Hz result, with the candidates and the box width of the drone (left camera, then right; `implied_width_validation_m` in `outputs/diagnostics/box_size.csv`):
+
+```bash
+python stereo_tracking.py --localization-csv outputs/recovery/positions_5hz.csv --camera-parameters data/flight01/camera_parameters.json --candidates-csv outputs/recovery/candidates.csv --object-width-m 0.33 0.33 --output-dir outputs/tracking
+```
+
+It writes `tracking.csv`, `dropout_test.csv`, and `tracking_summary.json`.
+
+### Run the error diagnostics
+
+`diagnose_errors.py` triangulates the accepted pixel pairs again with the cameras it is given and writes four tables: the difference from telemetry split into a constant offset and scatter (`offsets.csv`), whether the offset behaves like a fixed distance or a fixed angle (`angles.csv`, `pixel_corrections.csv`), box width times stereo range (`box_size.csv`), and the calibration residual when the camera separation is forced to a given length (`camera_separation.csv`). It writes differences only, never telemetry coordinates.
+
+```bash
+python diagnose_errors.py --positions-csv outputs/recovery/positions_5hz.csv --camera-parameters data/flight01/camera_parameters.json --srt-path data/flight01/flight.srt --reviewed-pairs data/flight01/reviewed_pairs.csv --box-sizes-csv outputs/recovery/box_sizes.csv --force-separation-m 3 --output-dir outputs/diagnostics
+```
+
+`--reviewed-pairs` (layout in `examples/reviewed_pairs.example.csv`) adds the calibration interval and enables the separation check. Each forced separation also writes a camera file to the output directory, which can be passed back as `--camera-parameters` to repeat the checks under that model. The first three tables also work on `gps_localization.csv` from the 1 Hz script, including the synthetic example.
+
+### Check that the cameras stayed still
+
+```bash
+python check_camera_stability.py --video left.mov --video right.mov --end-s 200 --every-s 10
+```
+
+The output lists the shift of static image content at each sampled time, for the whole image, for each image third, and from phase correlation.
+
+### Reproduce the check on the ETH data
+
+The script downloads the text files it needs (labels, trajectory, calibration, camera positions; a few megabytes) and runs on a CPU in about a minute.
+
+```bash
+python validate_on_eth_dataset.py --data-dir data/eth_dataset3 --output-dir outputs/eth_validation
+```
+
 ### Run tests
 
 ```bash
@@ -206,14 +347,19 @@ python -m unittest discover -s tests -v
 
 ## Limitations
 
-- Calibration assumes static cameras, an image-centered principal point, and zero lens distortion.
+- Calibration assumes static cameras, an image-centered principal point, and zero lens distortion. The static-camera assumption held for Flight01 (background shift within 2 px).
 - Time alignment estimates a constant offset for each camera. Clock drift remains unmodeled.
 - Triangulation requires suitable observations in both views. Missing or ambiguous detections lower 3D coverage.
-- DJI telemetry provides the positioning reference and includes measurement and timing uncertainty.
+- The 5 Hz evaluation starts from saved detections and image tracks. The step that produces them is not in this repository yet, so the 5 Hz figures cannot be reproduced from the repository alone.
+- DJI telemetry provides the positioning reference for both calibration and evaluation. It disagrees with itself by about 0.8 m over this flight, so absolute accuracy is known only to about 1 m.
+- Calibration uses the first 120 s. The ETH experiment suggests that a longer calibration window reduces the effect of a drifting reference.
+- Points from the single-view fallback are less accurate than stereo points, and their stated uncertainty is optimistic in the tail.
 - Evaluation covers one flight. Further flights and independent camera measurements would help test generalization.
 
 ## Data and acknowledgments
 
 The training code uses YOLO26s from [Ultralytics](https://github.com/ultralytics/ultralytics) and visible-light sequences from the [Anti-UAV project](https://github.com/ZhaoJ9014/Anti-UAV). The dataset archive is available on [Hugging Face](https://huggingface.co/datasets/VoyageWang/antiuav/tree/main). The corresponding licenses and dataset terms apply.
 
-This repository contains my Python code, tests, configuration examples, and synthetic observations. Original flight recordings, telemetry, camera metadata, and trained model weights are kept outside the repository.
+The method check uses dataset 3 of the [ETH drone-tracking datasets](https://github.com/CenekAlbl/drone-tracking-datasets), introduced in Li et al., "Reconstruction of 3D flight trajectories from ad-hoc camera networks" ([IROS 2020](https://doi.org/10.1109/IROS45743.2020.9341479)).
+
+This repository contains my Python code, tests, configuration examples, and synthetic observations. Original flight recordings, telemetry, camera metadata, fitted camera parameters, reviewed calibration points, and trained model weights are kept outside the repository.
